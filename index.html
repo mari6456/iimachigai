@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>工事スケジュール作成ツール</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        /* PDF出力用のスタイル設定 */
+        @media print {
+            @page { 
+                size: landscape; 
+                margin: 5mm; 
+            }
+            body { 
+                background: white !important; 
+                padding: 0 !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+            }
+            .no-print { display: none !important; }
+            .print-border { border: 2px solid #000 !important; }
+            table { font-size: 7pt; width: 100% !important; border-collapse: collapse !important; }
+            th, td { border: 1px solid #000 !important; }
+            .schedule-bar { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+        }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .cell-sun { background-color: #fff1f2; color: #e11d48; }
+        .cell-sat { background-color: #f0f9ff; color: #0284c7; }
+        .active-bar { position: absolute; inset: 4px 0; z-index: 10; border-radius: 2px; }
+    </style>
+</head>
+<body class="bg-slate-100 min-h-screen">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const App = () => {
+            const [projectName, setProjectName] = useState('新築工事工程表');
+            const [startDate, setStartDate] = useState(new Date());
+            const [monthCount, setMonthCount] = useState(3);
+            const [tasks, setTasks] = useState([]);
+            const [isDragging, setIsDragging] = useState(false);
+            const [dragAction, setDragAction] = useState(null);
+            
+            // モーダル管理
+            const [showModal, setShowModal] = useState(false);
+            const [modalType, setModalType] = useState(null); // 'env-alert' or 'paste-import'
+            const [pasteData, setPasteData] = useState('');
+
+            const csvImportRef = useRef(null);
+
+            // 初期データの読み込み
+            useEffect(() => {
+                const savedTasks = localStorage.getItem('const_tasks');
+                const savedName = localStorage.getItem('const_name');
+                if (savedTasks) {
+                    setTasks(JSON.parse(savedTasks));
+                } else {
+                    setTasks([
+                        { id: 1, name: '仮設・足場', color: '#64748b', schedule: {} },
+                        { id: 2, name: '解体工事', color: '#ef4444', schedule: {} },
+                        { id: 3, name: '基礎工事', color: '#f59e0b', schedule: {} },
+                    ]);
+                }
+                if (savedName) setProjectName(savedName);
+            }, []);
+
+            const saveData = () => {
+                localStorage.setItem('const_tasks', JSON.stringify(tasks));
+                localStorage.setItem('const_name', projectName);
+                showToast('保存しました');
+            };
+
+            const showToast = (text) => {
+                const msg = document.createElement('div');
+                msg.textContent = text;
+                msg.className = 'fixed top-4 left-1/2 -translate-x-1/2 bg-slate-800 text-white px-6 py-3 rounded-full shadow-2xl z-[300] font-bold animate-bounce';
+                document.body.appendChild(msg);
+                setTimeout(() => msg.remove(), 2000);
+            };
+
+            const handlePDFSave = () => {
+                const isIframe = window.self !== window.top;
+                if (isIframe) {
+                    setModalType('env-alert');
+                    setShowModal(true);
+                } else {
+                    const originalTitle = document.title;
+                    document.title = projectName;
+                    window.print();
+                    document.title = originalTitle;
+                }
+            };
+
+            // スプレッドシートからの貼り付けインポート
+            const handlePasteImport = () => {
+                if (!pasteData.trim()) return;
+
+                const lines = pasteData.trim().split(/\r?\n/);
+                const newTasks = [];
+                
+                lines.forEach((line, index) => {
+                    const parts = line.split('\t'); // スプレッドシートのコピーはタブ区切り
+                    if (parts.length < 1) return;
+
+                    const name = parts[0] || `工程 ${index + 1}`;
+                    const sDateStr = parts[1];
+                    const eDateStr = parts[2];
+                    const schedule = {};
+
+                    if (sDateStr && eDateStr) {
+                        const start = new Date(sDateStr);
+                        const end = new Date(eDateStr);
+                        if (!isNaN(start) && !isNaN(end)) {
+                            let curr = new Date(start);
+                            while (curr <= end) {
+                                schedule[curr.toISOString().split('T')[0]] = true;
+                                curr.setDate(curr.getDate() + 1);
+                            }
+                        }
+                    }
+
+                    newTasks.push({
+                        id: Date.now() + index,
+                        name: name,
+                        color: '#3b82f6',
+                        schedule: schedule
+                    });
+                });
+
+                if (newTasks.length > 0) {
+                    setTasks([...tasks, ...newTasks]);
+                    setPasteData('');
+                    setShowModal(false);
+                    showToast(`${newTasks.length}件追加しました`);
+                }
+            };
+
+            const copyForSheet = () => {
+                let text = "工程名\t開始日\t終了日\n";
+                tasks.forEach(task => {
+                    const activeDays = Object.keys(task.schedule).filter(day => task.schedule[day]).sort();
+                    if (activeDays.length > 0) {
+                        text += `${task.name}\t${activeDays[0]}\t${activeDays[activeDays.length - 1]}\n`;
+                    } else {
+                        text += `${task.name}\t\t\n`;
+                    }
+                });
+                navigator.clipboard.writeText(text);
+                showToast('コピーしました');
+            };
+
+            // CSV書き出し
+            const exportCSV = () => {
+                let csvContent = "\uFEFF工程名,開始日,終了日\n";
+                tasks.forEach(task => {
+                    const activeDays = Object.keys(task.schedule).filter(day => task.schedule[day]).sort();
+                    if (activeDays.length > 0) {
+                        csvContent += `"${task.name}",${activeDays[0]},${activeDays[activeDays.length - 1]}\n`;
+                    } else {
+                        csvContent += `"${task.name}",,\n`;
+                    }
+                });
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(blob);
+                link.setAttribute("download", `${projectName}_工程リスト.csv`);
+                link.click();
+            };
+
+            const calendarDays = useMemo(() => {
+                const days = [];
+                const start = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
+                const end = new Date(startDate.getFullYear(), startDate.getMonth() + monthCount, 0);
+                let current = new Date(start);
+                while (current <= end) {
+                    days.push(new Date(current));
+                    current.setDate(current.getDate() + 1);
+                }
+                return days;
+            }, [startDate, monthCount]);
+
+            const months = useMemo(() => {
+                const list = [];
+                let currentMonth = -1;
+                calendarDays.forEach((day, index) => {
+                    if (day.getMonth() !== currentMonth) {
+                        currentMonth = day.getMonth();
+                        list.push({ label: `${day.getFullYear()}年 ${day.getMonth() + 1}月`, startIndex: index, length: 1 });
+                    } else {
+                        list[list.length - 1].length++;
+                    }
+                });
+                return list;
+            }, [calendarDays]);
+
+            const applyAction = (taskId, dayStr, action) => {
+                setTasks(prev => prev.map(t => {
+                    if (t.id === taskId) {
+                        const newSchedule = { ...t.schedule };
+                        if (action === 'add') newSchedule[dayStr] = true;
+                        else delete newSchedule[dayStr];
+                        return { ...t, schedule: newSchedule };
+                    }
+                    return t;
+                }));
+            };
+
+            const handleMouseDown = (taskId, dayStr, hasValue) => {
+                setIsDragging(true);
+                const action = hasValue ? 'remove' : 'add';
+                setDragAction(action);
+                applyAction(taskId, dayStr, action);
+            };
+
+            const handleMouseEnter = (taskId, dayStr) => {
+                if (isDragging) applyAction(taskId, dayStr, dragAction);
+            };
+
+            useEffect(() => {
+                const handleMouseUp = () => setIsDragging(false);
+                window.addEventListener('mouseup', handleMouseUp);
+                return () => window.removeEventListener('mouseup', handleMouseUp);
+            }, []);
+
+            return (
+                <div className="p-4 md:p-6 max-w-[1600px] mx-auto">
+                    {/* モーダル表示 */}
+                    {showModal && (
+                        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-4 no-print">
+                            <div className="bg-white p-6 rounded-2xl shadow-2xl max-w-2xl w-full">
+                                {modalType === 'env-alert' ? (
+                                    <>
+                                        <h2 className="text-xl font-bold text-red-600 mb-4 flex items-center gap-2">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+                                            PDF保存が制限されています
+                                        </h2>
+                                        <p className="text-slate-600 mb-6">
+                                            Geminiのプレビュー内ではPDF機能がブロックされています。
+                                            <br /><br />
+                                            <b>解決方法:</b> 右側のコードを .html ファイルとして保存し、ブラウザで開き直してください。
+                                        </p>
+                                        <button onClick={() => setShowModal(false)} className="w-full bg-slate-800 text-white py-3 rounded-xl font-bold">了解</button>
+                                    </>
+                                ) : (
+                                    <>
+                                        <h2 className="text-xl font-bold text-slate-800 mb-2">スプレッドシートから貼り付け</h2>
+                                        <p className="text-xs text-slate-500 mb-4">
+                                            「工程名」「開始日」「終了日」の3列を選択してコピーし、下に貼り付けてください。
+                                        </p>
+                                        <textarea 
+                                            value={pasteData}
+                                            onChange={(e) => setPasteData(e.target.value)}
+                                            placeholder="例: &#13;&#10;足場工事	2023/12/01	2023/12/10&#13;&#10;解体工事	2023/12/05	2023/12/15"
+                                            className="w-full h-48 p-4 border rounded-lg font-mono text-sm bg-slate-50 focus:ring-2 focus:ring-blue-500 outline-none mb-4"
+                                        />
+                                        <div className="flex gap-2">
+                                            <button onClick={() => setShowModal(false)} className="flex-1 py-3 border border-slate-300 rounded-xl font-bold text-slate-600">キャンセル</button>
+                                            <button onClick={handlePasteImport} className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold shadow-lg">工程を追加する</button>
+                                        </div>
+                                    </>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 操作エリア */}
+                    <div className="bg-white p-4 rounded-xl shadow-md border border-slate-200 mb-6 no-print">
+                        <div className="flex flex-wrap gap-4 items-center justify-between mb-4">
+                            <div className="flex-1 min-w-[300px]">
+                                <label className="text-xs text-slate-400 font-bold block mb-1 uppercase tracking-wider">Project Name</label>
+                                <input
+                                    type="text"
+                                    value={projectName}
+                                    onChange={(e) => setProjectName(e.target.value)}
+                                    className="text-lg font-bold border-b-2 border-slate-200 focus:border-blue-500 outline-none w-full pb-1 transition-colors"
+                                />
+                            </div>
+                            
+                            <div className="flex flex-wrap gap-2 items-end">
+                                <div className="flex items-center bg-slate-100 rounded-lg p-1">
+                                    <button onClick={() => {
+                                        const d = new Date(startDate); d.setMonth(d.getMonth()-1); setStartDate(d);
+                                    }} className="px-3 py-1 hover:bg-white rounded font-bold transition-all active:scale-90">〈</button>
+                                    <span className="px-4 font-bold text-sm whitespace-nowrap">{startDate.getFullYear()}年{startDate.getMonth()+1}月開始</span>
+                                    <button onClick={() => {
+                                        const d = new Date(startDate); d.setMonth(d.getMonth()+1); setStartDate(d);
+                                    }} className="px-3 py-1 hover:bg-white rounded font-bold transition-all active:scale-90">〉</button>
+                                </div>
+
+                                <select 
+                                    value={monthCount} 
+                                    onChange={(e) => setMonthCount(Number(e.target.value))}
+                                    className="bg-slate-100 rounded-lg px-3 py-2 text-sm font-bold outline-none h-[38px] cursor-pointer"
+                                >
+                                    <option value={2}>2ヶ月間表示</option>
+                                    <option value={3}>3ヶ月間表示</option>
+                                </select>
+
+                                <button onClick={() => {
+                                    const newId = Date.now();
+                                    setTasks([...tasks, { id: newId, name: '新規工程', color: '#3b82f6', schedule: {} }]);
+                                }} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-bold shadow-sm h-[38px] transition-all active:scale-95">＋ 工程追加</button>
+                                
+                                <button onClick={saveData} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-bold shadow-sm h-[38px] transition-all active:scale-95">保存</button>
+                                
+                                <button onClick={handlePDFSave} className="bg-slate-800 hover:bg-black text-white px-6 py-2 rounded-lg font-bold shadow-md h-[38px] flex items-center gap-2 transition-all active:scale-95">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+                                    PDF保存
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* 連携ツール（スプレッドシート用） */}
+                        <div className="flex flex-wrap gap-2 border-t pt-4 border-slate-100 items-center">
+                            <span className="text-xs font-bold text-slate-500 mr-2">スプレッドシート連携:</span>
+                            <button onClick={copyForSheet} className="text-xs bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded font-bold flex items-center gap-1 shadow-sm transition-all">
+                                📋 シート用にコピー
+                            </button>
+                            <button onClick={() => { setModalType('paste-import'); setShowModal(true); }} className="text-xs bg-blue-50 border border-blue-200 hover:bg-blue-100 text-blue-700 px-3 py-1.5 rounded font-bold flex items-center gap-1 shadow-sm transition-all">
+                                📥 貼り付けインポート
+                            </button>
+                            <div className="h-4 w-px bg-slate-200 mx-2"></div>
+                            <button onClick={exportCSV} className="text-xs bg-white border border-slate-300 hover:bg-slate-50 text-slate-400 px-3 py-1.5 rounded font-bold flex items-center gap-1 transition-all">
+                                CSV出力
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* 工程表本体 */}
+                    <div className="bg-white rounded-lg shadow-xl border border-slate-300 overflow-hidden print-border">
+                        <div className="hidden print:block text-center py-6 border-b-2 border-black">
+                            <h1 className="text-3xl font-bold tracking-tight">{projectName}</h1>
+                            <div className="flex justify-between px-10 mt-2 text-sm font-bold text-slate-600">
+                                <span>工期: {months[0].label} 〜 {months[months.length-1].label}</span>
+                                <span>出力日: {new Date().toLocaleDateString()}</span>
+                            </div>
+                        </div>
+
+                        <div className="overflow-x-auto no-scrollbar">
+                            <table className="w-full border-collapse table-fixed min-w-[1200px]">
+                                <thead>
+                                    <tr className="bg-slate-800 text-white">
+                                        <th className="w-48 border border-slate-700 p-2 text-xs font-bold">工程項目 / 工程名</th>
+                                        {months.map((m, i) => (
+                                            <th key={i} colSpan={m.length} className="border border-slate-700 p-1 text-sm font-bold text-center border-l-4 border-l-slate-500 bg-slate-700/80">
+                                                {m.label}
+                                            </th>
+                                        ))}
+                                    </tr>
+                                    <tr className="bg-slate-50">
+                                        <th className="border border-slate-300"></th>
+                                        {calendarDays.map((day, i) => {
+                                            const isSun = day.getDay() === 0;
+                                            const isSat = day.getDay() === 6;
+                                            return (
+                                                <th key={i} className={`border border-slate-300 text-[10px] py-1 text-center font-bold ${isSun ? 'cell-sun' : isSat ? 'cell-sat' : ''} ${day.getDate() === 1 ? 'border-l-4 border-l-slate-400' : ''}`}>
+                                                    {day.getDate()}<br/><span className="font-normal">{['日','月','火','水','木','金','土'][day.getDay()]}</span>
+                                                </th>
+                                            );
+                                        })}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {tasks.map((task) => (
+                                        <tr key={task.id} className="group hover:bg-blue-50/30 transition-colors">
+                                            <td className="border border-slate-300 p-0 relative">
+                                                <div className="flex items-center gap-1 px-2">
+                                                    <input type="color" value={task.color} onChange={(e) => {
+                                                        setTasks(tasks.map(t => t.id === task.id ? {...t, color: e.target.value} : t))
+                                                    }} className="w-5 h-5 border-none bg-transparent cursor-pointer no-print rounded shrink-0" />
+                                                    <input type="text" value={task.name} onChange={(e) => {
+                                                        setTasks(tasks.map(t => t.id === task.id ? {...t, name: e.target.value} : t))
+                                                    }} className="w-full py-3 bg-transparent border-none outline-none text-sm font-bold truncate focus:bg-white px-1" />
+                                                    <button onClick={() => setTasks(tasks.filter(t => t.id !== task.id))} className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 no-print px-1 font-bold transition-opacity">×</button>
+                                                </div>
+                                            </td>
+                                            {calendarDays.map((day, i) => {
+                                                const dayStr = day.toISOString().split('T')[0];
+                                                const isActive = task.schedule[dayStr];
+                                                return (
+                                                    <td
+                                                        key={i}
+                                                        className={`border border-slate-300 p-0 h-12 cursor-pointer select-none relative ${day.getDay() === 0 ? 'bg-red-50/30' : day.getDay() === 6 ? 'bg-blue-50/30' : ''} ${day.getDate() === 1 ? 'border-l-4 border-l-slate-400' : ''}`}
+                                                        onMouseDown={() => handleMouseDown(task.id, dayStr, isActive)}
+                                                        onMouseEnter={() => handleMouseEnter(task.id, dayStr)}
+                                                    >
+                                                        {isActive && (
+                                                            <div 
+                                                                className="active-bar schedule-bar shadow-sm" 
+                                                                style={{ backgroundColor: task.color, opacity: 0.85 }} 
+                                                            />
+                                                        )}
+                                                    </td>
+                                                );
+                                            })}
+                                        </tr>
+                                    ))}
+                                    {/* 印刷用空行（レイアウト維持） */}
+                                    {tasks.length < 15 && Array.from({ length: 15 - tasks.length }).map((_, i) => (
+                                        <tr key={`empty-${i}`} className="h-12 bg-white no-print">
+                                            <td className="border border-slate-200"></td>
+                                            {calendarDays.map((_, j) => <td key={j} className="border border-slate-200"></td>)}
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
