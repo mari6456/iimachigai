@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>うちの子の言い間違い帳 👶💬</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        body {
+            background:
+                radial-gradient(circle at 20% 10%, #fce7f3 0%, transparent 40%),
+                radial-gradient(circle at 80% 20%, #fef9c3 0%, transparent 40%),
+                radial-gradient(circle at 50% 80%, #dbeafe 0%, transparent 45%),
+                #fff7fb;
+            min-height: 100vh;
+            font-family: -apple-system, BlinkMacSystemFont, "Hiragino Maru Gothic ProN", "Hiragino Sans", "Yu Gothic", sans-serif;
+        }
+        .wobble { animation: wobble 3s ease-in-out infinite; display: inline-block; }
+        @keyframes wobble {
+            0%, 100% { transform: rotate(-4deg); }
+            50% { transform: rotate(4deg); }
+        }
+        .pop-in { animation: popIn 0.35s cubic-bezier(.34,1.56,.64,1) both; }
+        @keyframes popIn {
+            0% { transform: scale(0.8); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        .speech-bubble {
+            position: relative;
+            background: #fef08a;
+        }
+        .speech-bubble::after {
+            content: "";
+            position: absolute;
+            bottom: -10px;
+            left: 24px;
+            width: 0;
+            height: 0;
+            border-left: 10px solid transparent;
+            border-right: 10px solid transparent;
+            border-top: 12px solid #fef08a;
+        }
+        .correct-bubble {
+            position: relative;
+            background: #bae6fd;
+        }
+        .correct-bubble::after {
+            content: "";
+            position: absolute;
+            bottom: -10px;
+            right: 24px;
+            width: 0;
+            height: 0;
+            border-left: 10px solid transparent;
+            border-right: 10px solid transparent;
+            border-top: 12px solid #bae6fd;
+        }
+        .star-btn.active { filter: drop-shadow(0 0 6px #fbbf24); }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const EMOJI_CHOICES = ['👶', '🧒', '👧', '👦', '🌸', '🦄', '🐰', '🐥', '🌟', '🍓', '🧸', '🎀'];
+        const LS_CHILDREN = 'iimachigai_children';
+        const LS_ENTRIES = 'iimachigai_entries';
+
+        // 年齢計算 (誕生日と日付から「N歳Mヶ月」を返す)
+        const calcAge = (birthday, onDate) => {
+            if (!birthday) return null;
+            const b = new Date(birthday);
+            const d = new Date(onDate);
+            if (isNaN(b) || isNaN(d)) return null;
+            let years = d.getFullYear() - b.getFullYear();
+            let months = d.getMonth() - b.getMonth();
+            if (d.getDate() < b.getDate()) months--;
+            if (months < 0) { years--; months += 12; }
+            if (years < 0) return null;
+            return { years, months };
+        };
+
+        const formatAge = (age) => {
+            if (!age) return '';
+            return `${age.years}歳${age.months}ヶ月`;
+        };
+
+        const todayStr = () => new Date().toISOString().split('T')[0];
+
+        const showToast = (text, color = 'bg-pink-500') => {
+            const msg = document.createElement('div');
+            msg.textContent = text;
+            msg.className = `fixed top-4 left-1/2 -translate-x-1/2 ${color} text-white px-6 py-3 rounded-full shadow-2xl z-[300] font-bold text-sm`;
+            document.body.appendChild(msg);
+            setTimeout(() => {
+                msg.style.transition = 'opacity 0.3s';
+                msg.style.opacity = '0';
+                setTimeout(() => msg.remove(), 300);
+            }, 1800);
+        };
+
+        const App = () => {
+            const [children, setChildren] = useState([]);
+            const [entries, setEntries] = useState([]);
+            const [selectedChildId, setSelectedChildId] = useState('all');
+            const [search, setSearch] = useState('');
+            const [favOnly, setFavOnly] = useState(false);
+            const [showChildForm, setShowChildForm] = useState(false);
+            const [editingChild, setEditingChild] = useState(null);
+
+            // フォーム state
+            const [formChildId, setFormChildId] = useState('');
+            const [formWrong, setFormWrong] = useState('');
+            const [formCorrect, setFormCorrect] = useState('');
+            const [formDate, setFormDate] = useState(todayStr());
+            const [formNote, setFormNote] = useState('');
+
+            const fileInputRef = useRef(null);
+
+            // 初期ロード
+            useEffect(() => {
+                try {
+                    const c = localStorage.getItem(LS_CHILDREN);
+                    const e = localStorage.getItem(LS_ENTRIES);
+                    if (c) setChildren(JSON.parse(c));
+                    if (e) setEntries(JSON.parse(e));
+                } catch (err) {
+                    console.warn('load failed', err);
+                }
+            }, []);
+
+            // 自動保存
+            useEffect(() => {
+                localStorage.setItem(LS_CHILDREN, JSON.stringify(children));
+            }, [children]);
+
+            useEffect(() => {
+                localStorage.setItem(LS_ENTRIES, JSON.stringify(entries));
+            }, [entries]);
+
+            // 記録フォームのお子さん選択: 登録済みのお子さんが1人でもいればデフォルト選択
+            useEffect(() => {
+                if (!formChildId && children.length > 0) {
+                    setFormChildId(String(children[0].id));
+                }
+            }, [children, formChildId]);
+
+            const addOrUpdateChild = (name, birthday, emoji) => {
+                if (!name.trim()) return;
+                if (editingChild) {
+                    setChildren(children.map(c => c.id === editingChild.id ? { ...c, name: name.trim(), birthday, emoji } : c));
+                    showToast(`${name}の情報を更新しました`, 'bg-violet-500');
+                } else {
+                    const newChild = { id: Date.now(), name: name.trim(), birthday, emoji };
+                    setChildren([...children, newChild]);
+                    showToast(`${emoji} ${name} を追加しました`, 'bg-pink-500');
+                }
+                setShowChildForm(false);
+                setEditingChild(null);
+            };
+
+            const deleteChild = (id) => {
+                const c = children.find(x => x.id === id);
+                if (!c) return;
+                const relatedCount = entries.filter(e => e.childId === id).length;
+                const msg = relatedCount > 0
+                    ? `${c.name} と関連する記録${relatedCount}件をすべて削除しますか？`
+                    : `${c.name} を削除しますか？`;
+                if (!window.confirm(msg)) return;
+                setChildren(children.filter(x => x.id !== id));
+                setEntries(entries.filter(e => e.childId !== id));
+                if (selectedChildId === id) setSelectedChildId('all');
+                if (formChildId === String(id)) setFormChildId('');
+            };
+
+            const addEntry = () => {
+                if (!formChildId) {
+                    showToast('先にお子さんを登録してね', 'bg-amber-500');
+                    return;
+                }
+                if (!formWrong.trim() || !formCorrect.trim()) {
+                    showToast('言った言葉と本当の言葉を入力してね', 'bg-amber-500');
+                    return;
+                }
+                const newEntry = {
+                    id: Date.now(),
+                    childId: Number(formChildId),
+                    wrongWord: formWrong.trim(),
+                    correctWord: formCorrect.trim(),
+                    date: formDate || todayStr(),
+                    note: formNote.trim(),
+                    favorite: false
+                };
+                setEntries([newEntry, ...entries]);
+                setFormWrong('');
+                setFormCorrect('');
+                setFormNote('');
+                setFormDate(todayStr());
+                showToast('📝 記録したよ！', 'bg-sky-500');
+            };
+
+            const toggleFav = (id) => {
+                setEntries(entries.map(e => e.id === id ? { ...e, favorite: !e.favorite } : e));
+            };
+
+            const deleteEntry = (id) => {
+                if (!window.confirm('この記録を削除しますか？')) return;
+                setEntries(entries.filter(e => e.id !== id));
+            };
+
+            // エクスポート
+            const exportJSON = () => {
+                const payload = {
+                    children,
+                    entries,
+                    exportedAt: new Date().toISOString(),
+                    version: 1
+                };
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                const dateStr = todayStr();
+                link.download = `iimachigai-backup-${dateStr}.json`;
+                link.click();
+                URL.revokeObjectURL(link.href);
+                showToast('バックアップを書き出しました', 'bg-emerald-500');
+            };
+
+            // インポート
+            const importJSON = (file) => {
+                const reader = new FileReader();
+                reader.onload = (ev) => {
+                    try {
+                        const data = JSON.parse(ev.target.result);
+                        if (!Array.isArray(data.children) || !Array.isArray(data.entries)) {
+                            throw new Error('ファイル形式が違います');
+                        }
+                        if (!window.confirm(`お子さん${data.children.length}人・記録${data.entries.length}件を取り込みます。現在のデータに追加されます。よろしいですか？`)) return;
+
+                        // ID衝突回避のため新IDを採番
+                        const idMap = new Map();
+                        const now = Date.now();
+                        const newChildren = data.children.map((c, i) => {
+                            const newId = now + i;
+                            idMap.set(c.id, newId);
+                            return { id: newId, name: c.name, birthday: c.birthday || '', emoji: c.emoji || '👶' };
+                        });
+                        const newEntries = data.entries.map((e, i) => ({
+                            id: now + 10000 + i,
+                            childId: idMap.get(e.childId) ?? null,
+                            wrongWord: e.wrongWord || '',
+                            correctWord: e.correctWord || '',
+                            date: e.date || todayStr(),
+                            note: e.note || '',
+                            favorite: !!e.favorite
+                        })).filter(e => e.childId !== null);
+
+                        setChildren([...children, ...newChildren]);
+                        setEntries([...newEntries, ...entries]);
+                        showToast(`取り込み完了 🎉`, 'bg-emerald-500');
+                    } catch (err) {
+                        showToast('読み込みに失敗しました', 'bg-rose-500');
+                        console.error(err);
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            // フィルタ
+            const visibleEntries = useMemo(() => {
+                const kw = search.trim().toLowerCase();
+                return entries
+                    .filter(e => selectedChildId === 'all' || e.childId === selectedChildId)
+                    .filter(e => !favOnly || e.favorite)
+                    .filter(e => {
+                        if (!kw) return true;
+                        return (
+                            e.wrongWord.toLowerCase().includes(kw) ||
+                            e.correctWord.toLowerCase().includes(kw) ||
+                            (e.note || '').toLowerCase().includes(kw)
+                        );
+                    })
+                    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+            }, [entries, selectedChildId, favOnly, search]);
+
+            const findChild = (id) => children.find(c => c.id === id);
+
+            return (
+                <div className="max-w-3xl mx-auto p-4 md:p-6 pb-24">
+                    {/* ヘッダー */}
+                    <header className="text-center mb-6 pt-4">
+                        <h1 className="text-3xl md:text-4xl font-black text-pink-600 drop-shadow-sm">
+                            <span className="wobble inline-block">👶</span> うちの子の言い間違い帳 <span className="wobble inline-block">💬</span>
+                        </h1>
+                        <p className="text-sm text-slate-500 mt-1">かわいい一瞬を、おもいでに🌸</p>
+                        <div className="flex justify-center gap-2 mt-3">
+                            <button onClick={exportJSON} className="text-xs bg-white hover:bg-emerald-50 text-emerald-600 border-2 border-emerald-200 px-3 py-1.5 rounded-full font-bold shadow-sm transition-all active:scale-95">
+                                💾 書き出し
+                            </button>
+                            <button onClick={() => fileInputRef.current?.click()} className="text-xs bg-white hover:bg-sky-50 text-sky-600 border-2 border-sky-200 px-3 py-1.5 rounded-full font-bold shadow-sm transition-all active:scale-95">
+                                📂 読み込み
+                            </button>
+                            <input
+                                ref={fileInputRef}
+                                type="file"
+                                accept="application/json,.json"
+                                className="hidden"
+                                onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) importJSON(f);
+                                    e.target.value = '';
+                                }}
+                            />
+                        </div>
+                    </header>
+
+                    {/* お子さん管理 */}
+                    <section className="bg-white/70 backdrop-blur rounded-3xl p-4 md:p-5 shadow-lg border-2 border-pink-100 mb-5">
+                        <div className="flex items-center justify-between mb-3">
+                            <h2 className="font-black text-slate-700 flex items-center gap-1">🌟 お子さん</h2>
+                            <button
+                                onClick={() => { setEditingChild(null); setShowChildForm(true); }}
+                                className="text-xs bg-pink-500 hover:bg-pink-600 text-white px-3 py-1.5 rounded-full font-bold shadow-md transition-all active:scale-95"
+                            >
+                                ＋ 追加
+                            </button>
+                        </div>
+                        {children.length === 0 ? (
+                            <p className="text-sm text-slate-400 text-center py-4">まずはお子さんを登録してね 👶</p>
+                        ) : (
+                            <div className="flex flex-wrap gap-2">
+                                {children.map(c => (
+                                    <div key={c.id} className="group relative">
+                                        <button
+                                            onClick={() => setFormChildId(String(c.id))}
+                                            onDoubleClick={() => { setEditingChild(c); setShowChildForm(true); }}
+                                            className={`flex items-center gap-1.5 px-3 py-2 rounded-full font-bold text-sm shadow-sm border-2 transition-all active:scale-95 ${
+                                                String(c.id) === formChildId
+                                                    ? 'bg-pink-400 text-white border-pink-500'
+                                                    : 'bg-white text-slate-700 border-pink-200 hover:border-pink-400'
+                                            }`}
+                                        >
+                                            <span className="text-lg">{c.emoji}</span>
+                                            <span>{c.name}</span>
+                                            {c.birthday && <span className="text-xs opacity-70">({formatAge(calcAge(c.birthday, todayStr()))})</span>}
+                                        </button>
+                                        <button
+                                            onClick={() => { setEditingChild(c); setShowChildForm(true); }}
+                                            className="absolute -top-1 -right-1 bg-white rounded-full w-5 h-5 text-xs opacity-0 group-hover:opacity-100 shadow border border-slate-200 hover:bg-slate-50 transition"
+                                            title="編集"
+                                        >
+                                            ✎
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </section>
+
+                    {/* 新規記録フォーム */}
+                    <section className="bg-gradient-to-br from-yellow-50 via-pink-50 to-sky-50 rounded-3xl p-5 shadow-lg border-2 border-yellow-200 mb-5">
+                        <h2 className="font-black text-slate-700 mb-3 flex items-center gap-1">✏️ 新しい言い間違い</h2>
+
+                        {children.length > 1 && (
+                            <div className="mb-3">
+                                <label className="block text-xs font-bold text-slate-500 mb-1">どの子？</label>
+                                <div className="flex flex-wrap gap-1.5">
+                                    {children.map(c => (
+                                        <button
+                                            key={c.id}
+                                            onClick={() => setFormChildId(String(c.id))}
+                                            className={`px-3 py-1.5 rounded-full text-sm font-bold transition-all active:scale-95 ${
+                                                String(c.id) === formChildId
+                                                    ? 'bg-violet-500 text-white shadow-md'
+                                                    : 'bg-white text-slate-600 border border-slate-200'
+                                            }`}
+                                        >
+                                            {c.emoji} {c.name}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+                            <div>
+                                <label className="block text-xs font-bold text-amber-600 mb-1">💬 言った言葉</label>
+                                <input
+                                    type="text"
+                                    value={formWrong}
+                                    onChange={(e) => setFormWrong(e.target.value)}
+                                    placeholder="とうもころし"
+                                    className="w-full px-4 py-3 rounded-2xl border-2 border-amber-200 bg-yellow-50 focus:border-amber-400 outline-none font-bold text-slate-700"
+                                />
+                            </div>
+                            <div>
+                                <label className="block text-xs font-bold text-sky-600 mb-1">⭕ 本当の言葉</label>
+                                <input
+                                    type="text"
+                                    value={formCorrect}
+                                    onChange={(e) => setFormCorrect(e.target.value)}
+                                    placeholder="とうもろこし"
+                                    className="w-full px-4 py-3 rounded-2xl border-2 border-sky-200 bg-sky-50 focus:border-sky-400 outline-none font-bold text-slate-700"
+                                />
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+                            <div>
+                                <label className="block text-xs font-bold text-slate-500 mb-1">📅 日付</label>
+                                <input
+                                    type="date"
+                                    value={formDate}
+                                    onChange={(e) => setFormDate(e.target.value)}
+                                    className="w-full px-3 py-3 rounded-2xl border-2 border-slate-200 bg-white outline-none font-bold text-slate-700"
+                                />
+                            </div>
+                            <div className="md:col-span-2">
+                                <label className="block text-xs font-bold text-slate-500 mb-1">📝 ひとことメモ (任意)</label>
+                                <input
+                                    type="text"
+                                    value={formNote}
+                                    onChange={(e) => setFormNote(e.target.value)}
+                                    placeholder="夕ごはんで"
+                                    className="w-full px-3 py-3 rounded-2xl border-2 border-slate-200 bg-white outline-none text-slate-700"
+                                />
+                            </div>
+                        </div>
+
+                        <button
+                            onClick={addEntry}
+                            className="w-full bg-gradient-to-r from-pink-500 via-rose-500 to-orange-500 hover:brightness-110 text-white font-black py-3 rounded-2xl shadow-lg text-lg transition-all active:scale-[0.98]"
+                        >
+                            ✨ 記録する ✨
+                        </button>
+                    </section>
+
+                    {/* 検索・フィルタ */}
+                    {entries.length > 0 && (
+                        <section className="bg-white/70 backdrop-blur rounded-3xl p-4 shadow-lg border-2 border-sky-100 mb-5">
+                            <div className="flex flex-wrap gap-2 items-center">
+                                <input
+                                    type="text"
+                                    value={search}
+                                    onChange={(e) => setSearch(e.target.value)}
+                                    placeholder="🔍 言葉を検索…"
+                                    className="flex-1 min-w-[180px] px-4 py-2 rounded-full border-2 border-sky-200 bg-white outline-none focus:border-sky-400"
+                                />
+                                <select
+                                    value={selectedChildId}
+                                    onChange={(e) => setSelectedChildId(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                                    className="px-4 py-2 rounded-full border-2 border-violet-200 bg-white font-bold text-slate-700 outline-none cursor-pointer"
+                                >
+                                    <option value="all">👨‍👩‍👧 みんな</option>
+                                    {children.map(c => (
+                                        <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>
+                                    ))}
+                                </select>
+                                <button
+                                    onClick={() => setFavOnly(!favOnly)}
+                                    className={`px-4 py-2 rounded-full font-bold text-sm transition-all active:scale-95 border-2 ${
+                                        favOnly ? 'bg-yellow-400 text-white border-yellow-500 shadow-md' : 'bg-white text-slate-500 border-slate-200'
+                                    }`}
+                                >
+                                    {favOnly ? '⭐ お気に入りだけ' : '☆ お気に入り'}
+                                </button>
+                            </div>
+                        </section>
+                    )}
+
+                    {/* 記録リスト */}
+                    <section>
+                        {entries.length === 0 ? (
+                            <div className="text-center py-10 text-slate-400">
+                                <div className="text-5xl mb-2">🌱</div>
+                                <p className="font-bold">まだ記録がありません</p>
+                                <p className="text-xs mt-1">かわいい言い間違いを書き留めよう！</p>
+                            </div>
+                        ) : visibleEntries.length === 0 ? (
+                            <div className="text-center py-8 text-slate-400">
+                                <p>🔍 該当する記録がありません</p>
+                            </div>
+                        ) : (
+                            <div className="space-y-4">
+                                {visibleEntries.map(entry => {
+                                    const child = findChild(entry.childId);
+                                    const age = child?.birthday ? calcAge(child.birthday, entry.date) : null;
+                                    return (
+                                        <article key={entry.id} className="pop-in bg-white rounded-3xl p-5 shadow-lg border-2 border-pink-100 relative">
+                                            {/* ヘッダー (子ども情報・日付・★) */}
+                                            <div className="flex items-start justify-between mb-3 gap-2">
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    {child ? (
+                                                        <span className="inline-flex items-center gap-1 bg-pink-50 text-pink-700 px-2.5 py-1 rounded-full text-xs font-bold border border-pink-200">
+                                                            <span className="text-base">{child.emoji}</span>
+                                                            {child.name}
+                                                            {age && <span className="text-slate-500">({formatAge(age)})</span>}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-xs text-slate-400">（削除されたお子さん）</span>
+                                                    )}
+                                                    <span className="text-xs text-slate-400">{entry.date}</span>
+                                                </div>
+                                                <div className="flex items-center gap-1">
+                                                    <button
+                                                        onClick={() => toggleFav(entry.id)}
+                                                        className={`star-btn text-2xl leading-none transition-transform active:scale-125 ${entry.favorite ? 'active' : 'grayscale opacity-40 hover:opacity-70'}`}
+                                                        title="お気に入り"
+                                                    >
+                                                        {entry.favorite ? '⭐' : '☆'}
+                                                    </button>
+                                                    <button
+                                                        onClick={() => deleteEntry(entry.id)}
+                                                        className="text-slate-300 hover:text-rose-500 text-lg font-bold px-1 transition-colors"
+                                                        title="削除"
+                                                    >
+                                                        ×
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {/* 言葉 */}
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-3">
+                                                <div className="speech-bubble rounded-2xl p-4 pb-5">
+                                                    <div className="text-[10px] font-bold text-amber-700 mb-1">いったことば 💬</div>
+                                                    <div className="text-xl font-black text-slate-800 break-words">{entry.wrongWord}</div>
+                                                </div>
+                                                <div className="correct-bubble rounded-2xl p-4 pb-5">
+                                                    <div className="text-[10px] font-bold text-sky-700 mb-1 text-right">ほんとは ⭕</div>
+                                                    <div className="text-xl font-black text-slate-800 break-words text-right">{entry.correctWord}</div>
+                                                </div>
+                                            </div>
+
+                                            {entry.note && (
+                                                <div className="text-sm text-slate-500 bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                                                    📝 {entry.note}
+                                                </div>
+                                            )}
+                                        </article>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </section>
+
+                    {/* お子さん追加/編集モーダル */}
+                    {showChildForm && (
+                        <ChildFormModal
+                            existing={editingChild}
+                            onClose={() => { setShowChildForm(false); setEditingChild(null); }}
+                            onSave={addOrUpdateChild}
+                            onDelete={editingChild ? () => { deleteChild(editingChild.id); setShowChildForm(false); setEditingChild(null); } : null}
+                        />
+                    )}
+
+                    <footer className="text-center text-xs text-slate-400 mt-10 pb-4">
+                        すべてブラウザ内に保存されます 🏠
+                    </footer>
+                </div>
+            );
+        };
+
+        const ChildFormModal = ({ existing, onClose, onSave, onDelete }) => {
+            const [name, setName] = useState(existing?.name || '');
+            const [birthday, setBirthday] = useState(existing?.birthday || '');
+            const [emoji, setEmoji] = useState(existing?.emoji || '👶');
+
+            return (
+                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-3xl p-5 w-full max-w-md shadow-2xl pop-in">
+                        <h3 className="font-black text-slate-700 text-lg mb-3">
+                            {existing ? '✎ お子さんを編集' : '🌟 お子さんを追加'}
+                        </h3>
+
+                        <label className="block text-xs font-bold text-slate-500 mb-1">お名前 / ニックネーム</label>
+                        <input
+                            type="text"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            placeholder="ゆうちゃん"
+                            className="w-full px-3 py-2 rounded-2xl border-2 border-pink-200 bg-pink-50 outline-none focus:border-pink-400 mb-3 font-bold"
+                            autoFocus
+                        />
+
+                        <label className="block text-xs font-bold text-slate-500 mb-1">誕生日 (年齢計算に使用)</label>
+                        <input
+                            type="date"
+                            value={birthday}
+                            onChange={(e) => setBirthday(e.target.value)}
+                            className="w-full px-3 py-2 rounded-2xl border-2 border-sky-200 bg-sky-50 outline-none focus:border-sky-400 mb-3 font-bold"
+                        />
+
+                        <label className="block text-xs font-bold text-slate-500 mb-1">アイコン</label>
+                        <div className="flex flex-wrap gap-1.5 mb-4">
+                            {EMOJI_CHOICES.map(e => (
+                                <button
+                                    key={e}
+                                    onClick={() => setEmoji(e)}
+                                    className={`w-10 h-10 rounded-full text-xl transition-all active:scale-90 ${
+                                        emoji === e ? 'bg-pink-400 shadow-md scale-110' : 'bg-slate-100 hover:bg-pink-100'
+                                    }`}
+                                >
+                                    {e}
+                                </button>
+                            ))}
+                        </div>
+
+                        <div className="flex gap-2">
+                            <button
+                                onClick={onClose}
+                                className="flex-1 py-3 rounded-2xl border-2 border-slate-200 font-bold text-slate-500 hover:bg-slate-50 transition"
+                            >
+                                キャンセル
+                            </button>
+                            {onDelete && (
+                                <button
+                                    onClick={onDelete}
+                                    className="py-3 px-4 rounded-2xl border-2 border-rose-200 font-bold text-rose-500 hover:bg-rose-50 transition"
+                                >
+                                    削除
+                                </button>
+                            )}
+                            <button
+                                onClick={() => onSave(name, birthday, emoji)}
+                                className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-pink-500 to-violet-500 text-white font-black shadow-lg hover:brightness-110 transition active:scale-95"
+                            >
+                                {existing ? '保存' : '追加'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
